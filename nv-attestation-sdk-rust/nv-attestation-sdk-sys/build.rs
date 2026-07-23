@@ -17,6 +17,7 @@
 
 use std::env;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn main() {
     let target = env::var("TARGET").unwrap_or_default();
@@ -34,6 +35,24 @@ fn main() {
         .unwrap_or(false)
         || target.contains("musl");
     let link_kind = if static_link { "static" } else { "dylib" };
+
+    // Download mode: fetch a prebuilt release artifact (built by the release
+    // workflow) and link it. This lets a third-party project consume the SDK by
+    // just enabling the `download` feature — no local C++ build, no toolchain,
+    // and (for musl) no custom linker required. NVAT_PREFIX points at an already
+    // extracted artifact and takes precedence (useful offline / for testing).
+    let download_enabled = env::var("CARGO_FEATURE_DOWNLOAD").is_ok();
+    let manual_prefix = env::var("NVAT_PREFIX").ok().filter(|p| !p.is_empty());
+
+    if !use_system_lib && (download_enabled || manual_prefix.is_some()) {
+        let prefix = match manual_prefix {
+            Some(p) => PathBuf::from(p),
+            None => fetch_artifact_prefix(&target),
+        };
+        link_prefix(&prefix, static_link, link_kind, &target);
+        print_rerun_directives();
+        return;
+    }
 
     if use_system_lib {
         // Use system-installed library (e.g., from nvattest package)
@@ -96,10 +115,186 @@ fn main() {
         generate_bindings(&header_path, &include_dir);
     }
 
-    println!("cargo:rerun-if-env-changed=NVAT_USE_SYSTEM_LIB");
-    println!("cargo:rerun-if-env-changed=NVAT_STATIC_LINK");
-    println!("cargo:rerun-if-env-changed=NVAT_CPP_BUILD_DIR");
-    println!("cargo:rerun-if-env-changed=NVAT_MUSL_DEPS_PREFIX");
+    print_rerun_directives();
+}
+
+fn print_rerun_directives() {
+    for var in [
+        "NVAT_USE_SYSTEM_LIB",
+        "NVAT_STATIC_LINK",
+        "NVAT_CPP_BUILD_DIR",
+        "NVAT_MUSL_DEPS_PREFIX",
+        "NVAT_PREFIX",
+        "NVAT_CXX_RUNTIME",
+        "NVAT_ARTIFACT_URL",
+        "NVAT_ARTIFACT_BASE",
+        "NVAT_ARTIFACT_SHA256",
+    ] {
+        println!("cargo:rerun-if-env-changed={}", var);
+    }
+}
+
+/// Link against an extracted prebuilt artifact prefix laid out as
+/// `<prefix>/include/nvat.h` and `<prefix>/lib/*.a`. Prefers the single merged
+/// `libnvat_bundled.a` (which already contains every dependency, including the
+/// C++ runtime) so a consumer can link with the default linker driver.
+fn link_prefix(prefix: &Path, static_link: bool, link_kind: &str, target: &str) {
+    let lib_dir = prefix.join("lib");
+    let include_dir = prefix.join("include");
+    let header_path = include_dir.join("nvat.h");
+
+    if !header_path.exists() {
+        panic!(
+            "Prebuilt artifact at {:?} is missing include/nvat.h. \
+             It does not look like an extracted nvat release tarball.",
+            prefix
+        );
+    }
+
+    println!("cargo:rustc-link-search=native={}", lib_dir.display());
+
+    let bundled = lib_dir.join("libnvat_bundled.a");
+    if static_link && bundled.exists() {
+        // Everything (libnvat + deps + libc++) is inside the merged archive.
+        println!("cargo:rustc-link-lib=static=nvat_bundled");
+        emit_non_musl_system_libs(target);
+    } else {
+        println!("cargo:rustc-link-lib={}=nvat", link_kind);
+        if static_link {
+            emit_static_libs();
+            for rt in ["c++", "c++abi"] {
+                println!("cargo:rustc-link-lib={}", rt);
+            }
+            emit_non_musl_system_libs(target);
+        }
+    }
+
+    println!("cargo:rerun-if-changed={}", header_path.display());
+    generate_bindings(&header_path, &include_dir);
+}
+
+/// Download and extract the release artifact for this crate version + target,
+/// returning the extracted prefix. Cached under OUT_DIR across rebuilds.
+fn fetch_artifact_prefix(target: &str) -> PathBuf {
+    let version = env!("CARGO_PKG_VERSION");
+    let asset = format!("nvat-{}-{}-libcxx.tar.gz", version, target);
+
+    // Built-in default: the official GitHub Releases download base. Each crate
+    // version maps to its `v<version>` release tag, so a consumer that just
+    // enables the `download` feature needs no configuration. Overridable via env
+    // for forks / private mirrors / offline testing.
+    const DEFAULT_ARTIFACT_BASE: &str =
+        "https://github.com/NVIDIA/attestation-sdk/releases/download";
+
+    let url = if let Ok(u) = env::var("NVAT_ARTIFACT_URL") {
+        u
+    } else {
+        let base = env::var("NVAT_ARTIFACT_BASE").unwrap_or_else(|_| {
+            format!("{}/v{}", DEFAULT_ARTIFACT_BASE, version)
+        });
+        format!("{}/{}", base.trim_end_matches('/'), asset)
+    };
+
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let dl_dir = out_dir.join("nvat-artifact");
+    std::fs::create_dir_all(&dl_dir).expect("create artifact dir");
+    let prefix = dl_dir.join(format!("nvat-{}-{}-libcxx", version, target));
+
+    // Cache: reuse a previously extracted artifact.
+    if prefix.join("include/nvat.h").exists() {
+        return prefix;
+    }
+
+    let tarball = dl_dir.join(&asset);
+    eprintln!("Downloading nvat artifact: {}", url);
+    run_checked(
+        Command::new("curl")
+            .args(["-fSL", "--retry", "3", "-o"])
+            .arg(&tarball)
+            .arg(&url),
+        &format!("failed to download {}", url),
+    );
+
+    verify_checksum(&tarball, &url);
+
+    run_checked(
+        Command::new("tar")
+            .arg("xzf")
+            .arg(&tarball)
+            .arg("-C")
+            .arg(&dl_dir),
+        "failed to extract nvat artifact",
+    );
+
+    if !prefix.join("include/nvat.h").exists() {
+        panic!(
+            "Extracted artifact does not contain the expected layout at {:?}.",
+            prefix
+        );
+    }
+    prefix
+}
+
+/// Best-effort SHA256 verification. Uses NVAT_ARTIFACT_SHA256 if provided,
+/// otherwise tries to fetch `<url>.sha256`. Skips silently if no checksum tool
+/// is available.
+fn verify_checksum(tarball: &Path, url: &str) {
+    let expected = if let Ok(sum) = env::var("NVAT_ARTIFACT_SHA256") {
+        Some(sum.split_whitespace().next().unwrap_or("").to_string())
+    } else {
+        let sha_url = format!("{}.sha256", url);
+        let output = Command::new("curl")
+            .args(["-fSL", &sha_url])
+            .output()
+            .ok()
+            .filter(|o| o.status.success());
+        output.and_then(|o| {
+            String::from_utf8(o.stdout)
+                .ok()
+                .and_then(|s| s.split_whitespace().next().map(|s| s.to_string()))
+        })
+    };
+
+    let Some(expected) = expected.filter(|s| !s.is_empty()) else {
+        return;
+    };
+
+    let actual = match Command::new("sha256sum").arg(tarball).output() {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_string(),
+        _ => return, // no sha256sum tool; skip verification
+    };
+
+    if actual != expected {
+        panic!(
+            "Artifact checksum mismatch for {}\n  expected: {}\n  actual:   {}",
+            url, expected, actual
+        );
+    }
+    eprintln!("Artifact checksum verified: {}", actual);
+}
+
+fn run_checked(cmd: &mut Command, msg: &str) {
+    let status = cmd
+        .status()
+        .unwrap_or_else(|e| panic!("{}: {}", msg, e));
+    if !status.success() {
+        panic!("{} (exit status: {})", msg, status);
+    }
+}
+
+/// Emit libm/libpthread/libdl only for non-musl targets. On musl these are part
+/// of libc (Rust's self-contained runtime), and emitting them makes the default
+/// gcc linker resolve against the host glibc static archives.
+fn emit_non_musl_system_libs(target: &str) {
+    if !target.contains("musl") {
+        for lib in ["m", "pthread", "dl"] {
+            println!("cargo:rustc-link-lib={}", lib);
+        }
+    }
 }
 
 /// Emit link directives for all of libnvat's transitive native dependencies when
@@ -131,7 +326,31 @@ fn emit_static_dependencies(build_dir: &Path) {
         }
     }
 
-    // Link order matters: dependents before their dependencies.
+    emit_static_libs();
+
+    // C++ runtime and system libraries. When linking with the zig/clang driver the
+    // C++ runtime is libc++; fall back handled by the linker driver otherwise.
+    if let Ok(cxx) = env::var("NVAT_CXX_RUNTIME") {
+        if !cxx.is_empty() {
+            for lib in cxx.split(',').filter(|s| !s.is_empty()) {
+                println!("cargo:rustc-link-lib={}", lib);
+            }
+        }
+    }
+    // On musl, libm/libpthread/libdl are part of libc (provided by Rust's
+    // self-contained musl runtime). Emitting them makes the default gcc linker
+    // resolve against the host glibc static archives instead, breaking the link.
+    let target = env::var("TARGET").unwrap_or_default();
+    if !target.contains("musl") {
+        for lib in ["m", "pthread", "dl"] {
+            println!("cargo:rustc-link-lib={}", lib);
+        }
+    }
+}
+
+/// Emit the individual transitive static libraries of libnvat. Link order
+/// matters: dependents must come before their dependencies.
+fn emit_static_libs() {
     let static_libs = [
         "regorus_ffi",
         "spdlog",
@@ -146,19 +365,6 @@ fn emit_static_dependencies(build_dir: &Path) {
     ];
     for lib in &static_libs {
         println!("cargo:rustc-link-lib=static={}", lib);
-    }
-
-    // C++ runtime and system libraries. When linking with the zig/clang driver the
-    // C++ runtime is libc++; fall back handled by the linker driver otherwise.
-    if let Ok(cxx) = env::var("NVAT_CXX_RUNTIME") {
-        if !cxx.is_empty() {
-            for lib in cxx.split(',').filter(|s| !s.is_empty()) {
-                println!("cargo:rustc-link-lib={}", lib);
-            }
-        }
-    }
-    for lib in ["m", "pthread", "dl"] {
-        println!("cargo:rustc-link-lib={}", lib);
     }
 }
 

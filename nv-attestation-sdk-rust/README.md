@@ -110,7 +110,8 @@ This writes `dist/nvat-<version>-<target>-libcxx.tar.gz` (plus a `.sha256`)
 containing:
 
 - `include/nvat.h` — public C header
-- `lib/*.a` — `libnvat` and every transitive static dependency
+- `lib/*.a` — `libnvat`, every transitive static dependency, and the C++ runtime
+  (`libc++.a`/`libc++abi.a`)
 - `lib/libnvat_bundled.a` — a single merged archive (link just this one)
 - `lib/pkgconfig/nvat.pc` — use with `pkg-config --define-prefix --static`
 
@@ -124,6 +125,53 @@ zig cc -static consumer.c -Iinclude lib/libnvat_bundled.a -lpthread -ldl -lm -o 
 The [`Release static musl artifact`](../.github/workflows/release-musl.yaml)
 GitHub Actions workflow builds and attaches this tarball to GitHub Releases (and
 can be run manually via *Run workflow*).
+
+### Consuming from a third-party Rust crate (`download` feature)
+
+A downstream Rust project can link the SDK statically **without** building the
+C++ SDK, installing a C/C++ toolchain, or configuring a custom linker. Enable the
+`download` feature and the build script fetches the prebuilt release tarball for
+the crate version + target, extracts it, and emits every link directive itself.
+Because the merged archive already carries the C++ runtime and `libm`/`libpthread`/
+`libdl` come from Rust's self-contained musl libc, the **default linker** links a
+fully static binary.
+
+```toml
+# Cargo.toml of the downstream project
+[dependencies]
+nv-attestation-sdk = { version = "1.2.2", features = ["download"] }
+```
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+cargo build --target x86_64-unknown-linux-musl
+```
+
+That's it — no environment variable, no `.cargo/config.toml`, no
+`NVAT_STATIC_LINK`/`NVAT_CPP_BUILD_DIR`, and no `RUSTFLAGS`. By default the build
+script downloads the artifact for the crate version from the official GitHub
+Releases (`v<version>` tag).
+
+Artifact source resolution (first match wins):
+
+- `NVAT_ARTIFACT_URL` — full URL to the `nvat-<version>-<target>-libcxx.tar.gz`
+  tarball.
+- `NVAT_ARTIFACT_BASE` — release download base URL (e.g. a fork or private
+  mirror); the asset name is appended.
+- otherwise the built-in default base is used:
+  `https://github.com/NVIDIA/attestation-sdk/releases/download/v<version>`.
+
+For a fork/testing, override the base once (env or `.cargo/config.toml [env]`):
+
+```toml
+# .cargo/config.toml in the downstream project
+[env]
+NVAT_ARTIFACT_BASE = "https://github.com/<you>/attestation-sdk/releases/download/v1.2.2"
+```
+
+The checksum is verified automatically: `NVAT_ARTIFACT_SHA256` if set, otherwise
+the sibling `<asset>.sha256` published alongside the tarball. `NVAT_PREFIX=<dir>`
+links an already-extracted artifact (offline / air-gapped builds).
 
 ## Usage & Examples
 

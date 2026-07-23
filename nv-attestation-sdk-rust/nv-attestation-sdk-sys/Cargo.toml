@@ -11,6 +11,13 @@ description = "Raw FFI bindings for the NVIDIA Attestation SDK"
 documentation = "https://docs.nvidia.com/attestation/nv-attestation-sdk-rust/latest/overview.html"
 links = "nvat"
 
+[features]
+# Download a prebuilt static release artifact at build time and link it, instead
+# of building the C++ SDK locally. Intended for fully-static (musl) consumers:
+# the build script fetches the tarball (via `curl`), extracts it, and emits all
+# link directives — no local C++ toolchain and no custom linker required.
+download = []
+
 [build-dependencies]
 bindgen = "0.72.1"
 

@@ -66,7 +66,8 @@ build_zlib() {
   rm -rf "zlib-${ZLIB_VERSION}"
   tar xf zlib.tar.gz
   cd "zlib-${ZLIB_VERSION}"
-  CC="${CC_WRAPPER}" AR="${AR_WRAPPER}" RANLIB="${RANLIB_WRAPPER}" \
+  # -fPIC so the archive can be linked into a static-PIE binary.
+  CC="${CC_WRAPPER}" AR="${AR_WRAPPER}" RANLIB="${RANLIB_WRAPPER}" CFLAGS="-O2 -fPIC" \
     ./configure --static --prefix="${DEPS_PREFIX}"
   make -j"$(nproc)"
   make install
@@ -84,7 +85,7 @@ build_libxml2() {
   rm -rf "libxml2-${LIBXML2_VERSION}"
   tar xf libxml2.tar.xz
   cd "libxml2-${LIBXML2_VERSION}"
-  CC="${CC_WRAPPER}" AR="${AR_WRAPPER}" RANLIB="${RANLIB_WRAPPER}" CFLAGS="-O2" \
+  CC="${CC_WRAPPER}" AR="${AR_WRAPPER}" RANLIB="${RANLIB_WRAPPER}" CFLAGS="-O2 -fPIC" \
     ./configure --host="${ZIG_MUSL_TARGET}" --prefix="${DEPS_PREFIX}" \
       --enable-static --disable-shared \
       --without-python --without-lzma --without-http --without-ftp \
@@ -110,6 +111,7 @@ export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="${HOST_GNU_LINKER:-cc}"
 cmake -S "${CPP_DIR}" -B "${CPP_BUILD_DIR}" \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS:BOOL=OFF \
+  -DCMAKE_POSITION_INDEPENDENT_CODE:BOOL=ON \
   -DCMAKE_COMPILE_WARNING_AS_ERROR:BOOL=OFF \
   -DCMAKE_SKIP_INSTALL_RULES:BOOL=ON \
   -DCMAKE_C_COMPILER="${CC_WRAPPER}" \
@@ -176,5 +178,6 @@ if [[ "${NVAT_PACKAGE:-0}" == "1" ]]; then
   echo "[5/5] Packaging redistributable tarball"
   TARGET="${TARGET}" CPP_BUILD_DIR="${CPP_BUILD_DIR}" DEPS_PREFIX="${DEPS_PREFIX}" \
     CXX_RUNTIME="$(echo "${NVAT_CXX_RUNTIME}" | tr ',' ' ')" \
+    AR="${AR_WRAPPER}" RANLIB="${RANLIB_WRAPPER}" \
     "${SCRIPT_DIR}/package-musl.sh"
 fi

@@ -86,6 +86,21 @@ done
 
 cp -f "${HEADER}" "${STAGE_DIR}/include/nvat.h"
 
+# --- Include the C++ runtime (libc++ / libc++abi) ---------------------------
+# libnvat is C++; a consumer linking with the default (non-C++) linker driver
+# needs these archives. They are produced by the zig toolchain used to build
+# the SDK; grab them from the zig cache.
+ZIG_CACHE="${ZIG_GLOBAL_CACHE_DIR:-${CACHE_DIR}/zig}"
+for cxxlib in libc++.a libc++abi.a; do
+  found="$(find "${ZIG_CACHE}" -name "${cxxlib}" -print -quit 2>/dev/null || true)"
+  if [[ -z "${found}" ]]; then
+    echo "ERROR: ${cxxlib} not found under ${ZIG_CACHE}." >&2
+    echo "       Run scripts/build-musl.sh (which builds with zig) first." >&2
+    exit 1
+  fi
+  cp -f "${found}" "${STAGE_DIR}/lib/${cxxlib}"
+done
+
 # --- Build a single merged archive for easy consumption ---------------------
 AR_TOOL="${AR:-ar}"
 BUNDLE="${STAGE_DIR}/lib/libnvat_bundled.a"

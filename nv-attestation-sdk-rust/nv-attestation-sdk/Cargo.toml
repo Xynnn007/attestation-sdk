@@ -21,6 +21,10 @@ env_logger = "0.11"
 [features]
 default = []
 logging = ["log"]
+# Fetch a prebuilt static release artifact at build time instead of building the
+# C++ SDK locally (see nv-attestation-sdk-sys). Enables fully-static/musl
+# consumption with no local C++ toolchain.
+download = ["nv-attestation-sdk-sys/download"]
 
 [[example]]
 name = "logging_example"
