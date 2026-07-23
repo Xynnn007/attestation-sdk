@@ -57,6 +57,44 @@ cargo run --example basic_remote_attestation
 
 For more details, see the [Development Guide](https://docs.nvidia.com/attestation/nv-attestation-sdk-cpp/latest/sdk-rust/development.html).
 
+## Fully Static Builds (musl)
+
+The SDK can be built as a fully static `x86_64-unknown-linux-musl` binary with no
+runtime shared-library dependencies. Because the underlying C++ SDK and its
+dependencies (OpenSSL, curl, xmlsec, libxml2, zlib, libc++) must all be built for
+musl, a complete musl C/C++ toolchain is required. The provided script uses
+[Zig](https://ziglang.org/) (`python3 -m ziglang`) as that toolchain, so no system
+musl cross-compiler needs to be installed.
+
+**One-command build (recommended):**
+```bash
+./scripts/build-musl.sh
+```
+
+This will:
+1. Install the Zig toolchain via `pip` if it is not already available.
+2. Build static musl `zlib` and `libxml2` into `../.musl-cache/deps` (cached).
+3. Build the C++ SDK (`libnvat.a` plus OpenSSL/curl/xmlsec/regorus) for musl into
+   `../nv-attestation-sdk-cpp/build-musl`.
+4. Build the Rust workspace and examples for `x86_64-unknown-linux-musl`.
+
+The resulting example binaries under
+`target/x86_64-unknown-linux-musl/debug/examples/` are statically linked
+(`ldd` reports "not a dynamic executable").
+
+**Relevant build knobs (used by the script, also usable directly):**
+- `NVAT_STATIC_LINK=1` — force static linking of `libnvat` and its native
+  dependencies (implied automatically for `*-musl` targets).
+- `NVAT_CPP_BUILD_DIR=<dir>` — point `nv-attestation-sdk-sys` at an out-of-tree
+  C++ build directory (e.g. `build-musl`).
+- `NVAT_MUSL_DEPS_PREFIX=<dir>` — prefix containing the prebuilt static
+  `libxml2`/`zlib` used at link time.
+- `NVAT_CXX_RUNTIME=c++,c++abi,unwind` — C++ runtime libraries to link (libc++
+  when using the Zig toolchain).
+
+On the CMake side, pass `-DNVAT_MUSL_DEPS_PREFIX=<dir>` to make the C++ build use
+the prebuilt static `libxml2`/`zlib` instead of the system (glibc) copies.
+
 ## Usage & Examples
 
 See the [User Guide](https://docs.nvidia.com/attestation/nv-attestation-sdk-cpp/latest/sdk-rust/user_guide.html) for comprehensive usage examples, API documentation, and detailed guides.

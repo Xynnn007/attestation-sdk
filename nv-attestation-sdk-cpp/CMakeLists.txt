@@ -129,6 +129,28 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ${CMAKE_POSITION_INDEPENDENT_CODE_SAVED})
 
 option(USE_SYSTEM_DEPS "Use system-installed OpenSSL, curl, and xmlsec instead of building from source" OFF)
 
+# Optional prefix containing prebuilt static libxml2 and zlib (e.g. built for musl).
+# When set, these are used instead of the system copies, which is required for
+# fully-static / musl builds where the host only ships glibc shared libraries.
+set(NVAT_MUSL_DEPS_PREFIX "" CACHE PATH
+  "Prefix with prebuilt static libxml2/zlib to use instead of system libraries")
+
+set(_NVAT_EXTRA_PKGCONFIG "")
+if(NVAT_MUSL_DEPS_PREFIX)
+  message(STATUS "Using prebuilt static libxml2/zlib from ${NVAT_MUSL_DEPS_PREFIX}")
+  set(_NVAT_EXTRA_PKGCONFIG "${NVAT_MUSL_DEPS_PREFIX}/lib/pkgconfig")
+
+  # Steer CMake's FindZLIB / FindLibXml2 to the prebuilt static libraries.
+  set(ZLIB_ROOT "${NVAT_MUSL_DEPS_PREFIX}" CACHE PATH "" FORCE)
+  set(ZLIB_USE_STATIC_LIBS ON CACHE BOOL "" FORCE)
+  set(ZLIB_LIBRARY "${NVAT_MUSL_DEPS_PREFIX}/lib/libz.a" CACHE FILEPATH "" FORCE)
+  set(ZLIB_INCLUDE_DIR "${NVAT_MUSL_DEPS_PREFIX}/include" CACHE PATH "" FORCE)
+
+  set(LibXml2_ROOT "${NVAT_MUSL_DEPS_PREFIX}" CACHE PATH "" FORCE)
+  set(LIBXML2_LIBRARY "${NVAT_MUSL_DEPS_PREFIX}/lib/libxml2.a" CACHE FILEPATH "" FORCE)
+  set(LIBXML2_INCLUDE_DIR "${NVAT_MUSL_DEPS_PREFIX}/include/libxml2" CACHE PATH "" FORCE)
+endif()
+
 if(USE_SYSTEM_DEPS)
   # Use system-installed packages (requires libssl-dev, libcurl4-openssl-dev, libxmlsec1-dev)
   find_package(OpenSSL REQUIRED)
@@ -240,7 +262,7 @@ else()
       --disable-apps
       "CC=${_EP_CC}"
       "CFLAGS=${_EP_CFLAGS}"
-      "PKG_CONFIG_PATH=${OPENSSL_INSTALL_DIR}/lib/pkgconfig"
+      "PKG_CONFIG_PATH=${_NVAT_EXTRA_PKGCONFIG}:${OPENSSL_INSTALL_DIR}/lib/pkgconfig"
     BUILD_COMMAND make -j${CMAKE_BUILD_PARALLEL_LEVEL}
     INSTALL_COMMAND make install
     BUILD_IN_SOURCE 1
@@ -270,7 +292,7 @@ else()
       --enable-static
       "CC=${_EP_CC}"
       "CFLAGS=${_EP_CFLAGS}"
-      "PKG_CONFIG_PATH=${OPENSSL_INSTALL_DIR}/lib/pkgconfig"
+      "PKG_CONFIG_PATH=${_NVAT_EXTRA_PKGCONFIG}:${OPENSSL_INSTALL_DIR}/lib/pkgconfig"
     BUILD_COMMAND make -j${CMAKE_BUILD_PARALLEL_LEVEL}
     INSTALL_COMMAND make install
     BUILD_IN_SOURCE 1

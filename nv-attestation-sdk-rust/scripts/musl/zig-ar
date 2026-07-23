@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${ZIG_GLOBAL_CACHE_DIR:=${TMPDIR:-/tmp}/zig-cache}"
+: "${ZIG_LOCAL_CACHE_DIR:=${ZIG_GLOBAL_CACHE_DIR}}"
+export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR
+mkdir -p "${ZIG_GLOBAL_CACHE_DIR}"
+exec python3 -m ziglang ar "$@"

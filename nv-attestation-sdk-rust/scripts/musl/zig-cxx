@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Zig-based musl C++ cross-compiler wrapper (libc++ + musl libc).
+set -euo pipefail
+
+: "${ZIG_MUSL_TARGET:=x86_64-linux-musl}"
+: "${ZIG_GLOBAL_CACHE_DIR:=${TMPDIR:-/tmp}/zig-cache}"
+: "${ZIG_LOCAL_CACHE_DIR:=${ZIG_GLOBAL_CACHE_DIR}}"
+export ZIG_GLOBAL_CACHE_DIR ZIG_LOCAL_CACHE_DIR
+mkdir -p "${ZIG_GLOBAL_CACHE_DIR}"
+
+# Disable UBSan: zig enables it by default, which makes objects reference
+# __ubsan_handle_* runtime symbols that are not linked into archives/consumers.
+exec python3 -m ziglang c++ -target "${ZIG_MUSL_TARGET}" \
+  -fno-sanitize=undefined -fno-sanitize-trap=undefined "$@"
