@@ -1,0 +1,84 @@
+name: Release static musl artifact
+
+# Builds nv-attestation-sdk as a fully static musl artifact (libnvat.a + all
+# transitive static deps + headers + pkg-config) and publishes the tarball as a
+# release asset. Also runnable manually for testing via "Run workflow".
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Rust target triple to build"
+        required: false
+        default: "x86_64-unknown-linux-musl"
+
+permissions:
+  contents: write
+
+jobs:
+  build-musl:
+    runs-on: ubuntu-latest
+    env:
+      TARGET: ${{ github.event.inputs.target || 'x86_64-unknown-linux-musl' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake make pkg-config perl \
+            autoconf automake libtool \
+            curl tar xz-utils ca-certificates python3 python3-pip
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+
+      - name: Install Zig (musl cross toolchain)
+        run: python3 -m pip install --break-system-packages ziglang
+
+      - name: Cache musl dependency builds
+        uses: actions/cache@v4
+        with:
+          path: .musl-cache
+          key: musl-deps-${{ runner.os }}-${{ env.TARGET }}-${{ hashFiles('nv-attestation-sdk-rust/scripts/build-musl.sh', 'nv-attestation-sdk-rust/scripts/package-musl.sh', 'nv-attestation-sdk-rust/scripts/musl/*') }}
+
+      - name: Build and package static musl artifact
+        working-directory: nv-attestation-sdk-rust
+        env:
+          NVAT_PACKAGE: "1"
+        run: ./scripts/build-musl.sh
+
+      - name: Compute artifact name
+        id: artifact
+        run: |
+          f="$(ls dist/*.tar.gz | head -1)"
+          echo "tarball=${f}" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "${f}")" >> "$GITHUB_OUTPUT"
+
+      - name: Generate build provenance attestation
+        uses: actions/attest-build-provenance@v1
+        continue-on-error: true
+        with:
+          subject-path: ${{ steps.artifact.outputs.tarball }}
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+
+      - name: Attach to GitHub release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/*.sha256

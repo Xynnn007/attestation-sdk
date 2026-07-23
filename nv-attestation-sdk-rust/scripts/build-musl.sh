@@ -169,3 +169,12 @@ echo "- C++ static library: ${CPP_BUILD_DIR}/libnvat.a"
 echo "- musl deps prefix:   ${DEPS_PREFIX}"
 echo "- Rust target:        ${TARGET}"
 echo "- Example binaries:   target/${TARGET}/debug/examples/"
+
+# Optionally package a redistributable tarball (used by the release workflow).
+if [[ "${NVAT_PACKAGE:-0}" == "1" ]]; then
+  echo
+  echo "[5/5] Packaging redistributable tarball"
+  TARGET="${TARGET}" CPP_BUILD_DIR="${CPP_BUILD_DIR}" DEPS_PREFIX="${DEPS_PREFIX}" \
+    CXX_RUNTIME="$(echo "${NVAT_CXX_RUNTIME}" | tr ',' ' ')" \
+    "${SCRIPT_DIR}/package-musl.sh"
+fi

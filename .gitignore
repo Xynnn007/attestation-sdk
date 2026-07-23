@@ -53,3 +53,4 @@ core
 # musl / static build artifacts and caches
 .musl-cache/
 nv-attestation-sdk-cpp/build-musl/
+dist/

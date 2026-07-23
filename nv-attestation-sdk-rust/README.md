@@ -95,6 +95,36 @@ The resulting example binaries under
 On the CMake side, pass `-DNVAT_MUSL_DEPS_PREFIX=<dir>` to make the C++ build use
 the prebuilt static `libxml2`/`zlib` instead of the system (glibc) copies.
 
+### Redistributable artifact
+
+To produce a tarball that downstream projects can link against, run the build
+with packaging enabled (or call the packaging step directly):
+
+```bash
+NVAT_PACKAGE=1 ./scripts/build-musl.sh
+# or, after a build:
+./scripts/package-musl.sh
+```
+
+This writes `dist/nvat-<version>-<target>-libcxx.tar.gz` (plus a `.sha256`)
+containing:
+
+- `include/nvat.h` — public C header
+- `lib/*.a` — `libnvat` and every transitive static dependency
+- `lib/libnvat_bundled.a` — a single merged archive (link just this one)
+- `lib/pkgconfig/nvat.pc` — use with `pkg-config --define-prefix --static`
+
+A downstream consumer can then link the single bundled archive with a musl C++
+toolchain, e.g.:
+
+```bash
+zig cc -static consumer.c -Iinclude lib/libnvat_bundled.a -lpthread -ldl -lm -o consumer
+```
+
+The [`Release static musl artifact`](../.github/workflows/release-musl.yaml)
+GitHub Actions workflow builds and attaches this tarball to GitHub Releases (and
+can be run manually via *Run workflow*).
+
 ## Usage & Examples
 
 See the [User Guide](https://docs.nvidia.com/attestation/nv-attestation-sdk-cpp/latest/sdk-rust/user_guide.html) for comprehensive usage examples, API documentation, and detailed guides.
